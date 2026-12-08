@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Badevandstemperaturer i Odsherred og omegn (sidste 7 dage)</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+<style>
+  html, body { margin:0; height:100%; font-family:system-ui, sans-serif; }
+  #kort { position:fixed; inset:0; height:100dvh; }
+  #titel { position:fixed; top:0; left:0; right:0; z-index:2; margin:0; padding:8px 12px;
+           font-size:1.1rem; background:rgba(255,255,255,.92); box-shadow:0 1px 4px rgba(0,0,0,.2); }
+  #besked { position:fixed; top:48px; left:12px; right:12px; z-index:2; display:none;
+            padding:8px 12px; background:#fff3cd; border-radius:6px; }
+  .maplibregl-popup-content { max-width:min(300px,85vw); max-height:50dvh; overflow:auto; }
+</style>
+</head>
+<body>
+<h1 id="titel">Badevandstemperaturer i Odsherred og omegn (sidste 7 dage)</h1>
+<div id="besked" role="status"></div>
+<div id="kort"></div>
+<script>
+/* ---------- kortopsætning ---------- */
+const kort = new maplibregl.Map({
+  container: 'kort',
+  style: 'https://tiles.openfreemap.org/styles/positron',
+  // Udvidet område (Odsherred + Nykøbing Sjælland + Havnebyen)
+  bounds: [[11.0, 55.2], [12.5, 56.2]],
+  attributionControl: false
+});
+kort.addControl(new maplibregl.AttributionControl({
+  compact: false,
+  customAttribution: [
+    'Data fra DMI',
+    'Indeholder data fra Klimadatastyrelsen, DAGI'
+  ]
+}));
+kort.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+
+/* ---------- hjælpesfunktioner ---------- */
+function visBesked(txt) {
+  const el = document.getElementById('besked');
+  el.textContent = txt;
+  el.style.display = 'block';
+}
+const kildenavne = {};
+function tilføjKilde(id, navn, kilde) {
+  kildenavne[id] = navn;
+  kort.addSource(id, kilde);
+}
+
+/* ---------- fejl‑håndtering ---------- */
+kort.on('error', e => {
+  console.error(e.error);
+  const navn = kildenavne[e.sourceId];
+  visBesked(navn ?
+    `Kunne ikke hente data fra ${navn}. Prøv at genindlæse siden.` :
+    'Der skete en fejl på kortet. Prøv at genindlæse siden.');
+});
+
+/* ---------- data og lag ---------- */
+kort.on('load', async () => {
+  /* 1. Kommunegrænse – kun Odsherred */
+  tilføjKilde('kommune',
+    'Kommunegrænser (Odsherred)',
+    {
+      type: 'geojson',
+      data: 'https://steenhulthin.github.io/byg-din-egen-gis-applikation/data/kommuneinddeling.geojson',
+      filter: ['==', ['get', 'navn'], 'Odsherred']
+    });
+  kort.addLayer({
+    id: 'kommune-grænse',
+    type: 'line',
+    source: 'kommune',
+    paint: { 'line-color': '#0066ff', 'line-width': 2 }
+  });
+
+  /* 2. Hent DMI‑data (lufttemperatur) og filtrér bort null‑geometri */
+  const dmiUrl = 'https://opendataapi.dmi.dk/v2/metObs/collections/observation/items' +
+    '?parameterId=temp_dry' +                     // lufttemperatur – findes altid
+    '&datetime=2026-12-01T00:00:00Z/2026-12-08T23:59:59Z' + // sidste 7 dage
+    '&bbox=11.0,55.2,12.5,56.2' +                 // udvidet område
+    '&limit=2000';
+
+  try {
+    const respons = await fetch(dmiUrl);
+    if (!respons.ok) throw new Error(`HTTP‑fejl ${respons.status}`);
+    const raw = await respons.json();
+
+    // Fjern observationer uden koordinater
+    const renset = {
+      type: 'FeatureCollection',
+      features: (raw.features || []).filter(f => f.geometry !== null)
+    };
+
+    // Tilføj som kilde
+    tilføjKilde('badevand',
+      'DMI – lufttemperatur (temp_dry)',
+      { type: 'geojson', data: renset });
+
+    // Vis som cirkler
+    kort.addLayer({
+      id: 'badevand-punkter',
+      type: 'circle',
+      source: 'badevand',
+      paint: {
+        'circle-radius': 6,
+        'circle-color': '#ff6600',
+        'circle-stroke-width': 1,
+        'circle-stroke-color': '#fff'
+      }
+    });
+
+    // Popup ved klik
+    kort.on('click', 'badevand-punkter', e => {
+      const f = e.features[0];
+      const station = f.properties.stationId || 'Ukendt station';
+      const tid = f.properties.observed || f.properties.time || '';
+      const temp = f.properties.value !== undefined ? f.properties.value + ' °C' : '‑';
+      const html = `<strong>Station:</strong> ${station}<br>` +
+                   `<strong>Tidspunkt:</strong> ${tid}<br>` +
+                   `<strong>Temperatur:</strong> ${temp}`;
+      new maplibregl.Popup()
+        .setLngLat(f.geometry.coordinates)
+        .setHTML(html)
+        .addTo(kort);
+    });
+
+    // Cursor‑ændring ved hover
+    kort.on('mouseenter', 'badevand-punkter', () => kort.getCanvas().style.cursor = 'pointer');
+    kort.on('mouseleave', 'badevand-punkter', () => kort.getCanvas().style.cursor = '');
+  } catch (err) {
+    console.error(err);
+    visBesked('Kunne ikke hente DMI‑data. Åbn konsollen (F12) for detaljer.');
+  }
+});
+</script>
+</body>
+</html>
